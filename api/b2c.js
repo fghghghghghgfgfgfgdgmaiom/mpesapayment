@@ -31,24 +31,36 @@ export default async function handler(req, res) {
     );
 
     const tokenText = await tokenResp.text();
+    if (!tokenText || tokenText.trim() === "") {
+      console.error("Empty response from token endpoint", tokenResp.status);
+      return res.status(500).json({ error: `Empty token response: ${tokenResp.status}` });
+    }
+
     let tokenData;
     try {
       tokenData = JSON.parse(tokenText);
     } catch (err) {
       console.error("Failed to parse token JSON. Raw response:", tokenText);
-      throw err;
+      return res.status(500).json({ error: "Failed to parse token JSON", raw: tokenText });
     }
 
     if (!tokenData.access_token) {
-      throw new Error("Access token not found in response");
+      console.error("No access token in response:", tokenText);
+      return res.status(500).json({ error: "Access token not found", raw: tokenText });
     }
 
     // 2️⃣ Encrypt initiator password
     const cert = CERTIFICATE.replace(/\\n/g, "\n");
-    const encrypted = crypto.publicEncrypt(cert, Buffer.from(INITIATOR_PASSWORD, "utf8"));
-    const securityCredential = encrypted.toString("base64");
+    let securityCredential;
+    try {
+      const encrypted = crypto.publicEncrypt(cert, Buffer.from(INITIATOR_PASSWORD, "utf8"));
+      securityCredential = encrypted.toString("base64");
+    } catch (err) {
+      console.error("Failed to encrypt password", err);
+      return res.status(500).json({ error: "Encryption failed", details: err.message });
+    }
 
-    // 3️⃣ Prepare B2C payload
+    // 3️⃣ Build B2C payload
     const payload = {
       InitiatorName: INITIATOR_NAME,
       SecurityCredential: securityCredential,
@@ -62,27 +74,36 @@ export default async function handler(req, res) {
     };
 
     // 4️⃣ Send B2C request
-    const b2cResp = await fetch("https://sandbox.safaricom.co.ke/mpesa/b2c/v1/paymentrequest", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${tokenData.access_token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
+    const b2cResp = await fetch(
+      "https://sandbox.safaricom.co.ke/mpesa/b2c/v1/paymentrequest",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }
+    );
 
     const b2cText = await b2cResp.text();
+    if (!b2cText || b2cText.trim() === "") {
+      console.error("Empty response from B2C endpoint", b2cResp.status);
+      return res.status(500).json({ error: `Empty B2C response: ${b2cResp.status}` });
+    }
+
     let b2cData;
     try {
       b2cData = JSON.parse(b2cText);
     } catch (err) {
       console.error("Failed to parse B2C JSON. Raw response:", b2cText);
-      throw err;
+      return res.status(500).json({ error: "Failed to parse B2C JSON", raw: b2cText });
     }
 
+    // 5️⃣ Return B2C response
     res.status(200).json(b2cData);
   } catch (err) {
-    console.error("Error in /api/b2c:", err);
+    console.error("Unexpected error in /api/b2c:", err);
     res.status(500).json({ error: err.message });
   }
 }
